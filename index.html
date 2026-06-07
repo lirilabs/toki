@@ -1,46 +1,428 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Toki — Admin Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
 
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
+  <!-- Firebase SDK -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import { getFirestore, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+    import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+    const firebaseConfig = {
+      apiKey: "AIzaSyAqBsI23tulG6KYkBcBaFGRJj27OJ1JLYM",
+      authDomain: "toki-8e4a0.firebaseapp.com",
+      projectId: "toki-8e4a0",
+      storageBucket: "toki-8e4a0.firebasestorage.app",
+      messagingSenderId: "46282401754",
+      appId: "1:46282401754:android:d90f8e428a79b48eac82e3"
+    };
 
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
-  <base href="$FLUTTER_BASE_HREF">
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    const auth = getAuth(app);
+    const provider = new GoogleAuthProvider();
 
-  <meta charset="UTF-8">
-  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+    // ─── helpers ──────────────────────────────────────────────────────────────
+    function ts(v) {
+      if (!v) return "—";
+      const d = v.toDate ? v.toDate() : new Date(v.seconds * 1000);
+      return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute:"2-digit" });
+    }
 
-  <!-- iOS meta tags & icons -->
-  <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="toki">
-  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+    function avatar(user, size = 36) {
+      if (user.profile_image_url) {
+        return `<img src="${user.profile_image_url}" class="avatar" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;border:2px solid #000;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+                <div class="avatar-fallback" style="display:none;width:${size}px;height:${size}px;border-radius:50%;background:#f0f0f0;border:2px solid #000;align-items:center;justify-content:center;font-weight:900;font-size:${size*0.4}px;">${(user.name||"?")[0].toUpperCase()}</div>`;
+      }
+      return `<div class="avatar-fallback" style="display:flex;width:${size}px;height:${size}px;border-radius:50%;background:#f0f0f0;border:2px solid #000;align-items:center;justify-content:center;font-weight:900;font-size:${size*0.4}px;">${(user.name||"?")[0].toUpperCase()}</div>`;
+    }
 
-  <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
+    // ─── auth state ───────────────────────────────────────────────────────────
+    document.addEventListener("DOMContentLoaded", () => {
+      document.getElementById("login-btn").addEventListener("click", () => {
+        signInWithPopup(auth, provider).catch(e => {
+          alert("Login failed: " + e.message);
+        });
+      });
 
-  <title>toki</title>
-  <link rel="manifest" href="manifest.json">
+      document.getElementById("logout-btn").addEventListener("click", () => {
+        signOut(auth);
+      });
+
+      document.getElementById("refresh-btn").addEventListener("click", loadData);
+
+      document.getElementById("search-input").addEventListener("input", e => {
+        const q = e.target.value.toLowerCase();
+        document.querySelectorAll("#user-tbody tr").forEach(row => {
+          row.style.display = row.textContent.toLowerCase().includes(q) ? "" : "none";
+        });
+      });
+
+      onAuthStateChanged(auth, user => {
+        if (user) {
+          document.getElementById("auth-screen").style.display = "none";
+          document.getElementById("dashboard-screen").style.display = "block";
+          document.getElementById("admin-avatar").src = user.photoURL || '';
+          loadData();
+        } else {
+          document.getElementById("auth-screen").style.display = "flex";
+          document.getElementById("dashboard-screen").style.display = "none";
+        }
+      });
+    });
+
+    // ─── load data ────────────────────────────────────────────────────────────
+    async function loadData() {
+      setLoading(true);
+      document.getElementById("error-banner").style.display = "none";
+      try {
+        const snap = await getDocs(collection(db, "users"));
+        const users = [];
+        snap.forEach(doc => users.push({ id: doc.id, ...doc.data() }));
+
+        renderStats(users);
+        renderLeaderboard(users);
+        renderUserTable(users);
+      } catch (e) {
+        console.error(e);
+        document.getElementById("error-banner").style.display = "flex";
+        document.getElementById("error-banner").textContent = "⚠️ Failed to load data: " + e.message + " (Make sure you are logged in and have Firestore read permissions)";
+      }
+      setLoading(false);
+    }
+
+    function setLoading(on) {
+      document.getElementById("loading").style.display = on ? "flex" : "none";
+    }
+
+    function renderStats(users) {
+      const total = users.length;
+      const streaks = users.map(u => u.streak || 0);
+      const maxStreak = streaks.length ? Math.max(...streaks) : 0;
+      const avgStreak = streaks.length ? (streaks.reduce((a,b)=>a+b,0)/streaks.length).toFixed(1) : 0;
+      const activeUsers = users.filter(u => (u.streak||0) > 0).length;
+
+      document.getElementById("stat-total").textContent = total;
+      document.getElementById("stat-active").textContent = activeUsers;
+      document.getElementById("stat-max-streak").textContent = maxStreak;
+      document.getElementById("stat-avg-streak").textContent = avgStreak;
+
+      renderStreakChart(streaks);
+    }
+
+    function renderStreakChart(streaks) {
+      const buckets = { "0": 0, "1-3": 0, "4-7": 0, "8-14": 0, "15-30": 0, "30+": 0 };
+      streaks.forEach(s => {
+        if (s === 0) buckets["0"]++;
+        else if (s <= 3) buckets["1-3"]++;
+        else if (s <= 7) buckets["4-7"]++;
+        else if (s <= 14) buckets["8-14"]++;
+        else if (s <= 30) buckets["15-30"]++;
+        else buckets["30+"]++;
+      });
+
+      const max = Math.max(...Object.values(buckets), 1);
+      const colors = ["#C8E8FF","#D4F5E5","#FFF3B0","#FFE0CC","#FFD6E4","#B197FC"];
+      const chart = document.getElementById("streak-chart");
+      chart.innerHTML = "";
+      Object.entries(buckets).forEach(([label, count], i) => {
+        const pct = Math.round((count / max) * 100);
+        chart.innerHTML += `
+          <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;">
+            <div style="width:60px;font-size:12px;font-weight:700;color:#000;flex-shrink:0;">${label} days</div>
+            <div style="flex:1;background:#f0f0f0;border-radius:8px;height:32px;border:2px solid #000;overflow:hidden;position:relative;">
+              <div style="width:${Math.max(pct,2)}%;height:100%;background:${colors[i]};transition:width 0.6s ease;border-right:${pct>0?'2px solid #000':'none'};"></div>
+              <span style="position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:12px;font-weight:800;">${count}</span>
+            </div>
+          </div>`;
+      });
+    }
+
+    function renderLeaderboard(users) {
+      const sorted = [...users].sort((a, b) => (b.streak||0) - (a.streak||0)).slice(0, 10);
+      const medals = ["🥇", "🥈", "🥉"];
+      const bgColors = ["#FFF3B0", "#E0E0E0", "#FFCDA8"];
+
+      const lb = document.getElementById("leaderboard-list");
+      lb.innerHTML = sorted.map((u, i) => `
+        <div style="display:flex;align-items:center;gap:12px;padding:14px 16px;
+             background:${i < 3 ? bgColors[i] : i % 2 === 0 ? '#fafafa' : '#fff'};
+             border-bottom:${i < sorted.length-1 ? '2px solid #000' : 'none'};">
+          <div style="width:32px;text-align:center;font-size:${i<3?'22px':'14px'};font-weight:900;">${i < 3 ? medals[i] : '#'+(i+1)}</div>
+          <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;">
+            ${avatar(u, 38)}
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${u.name || "Anonymous"}</div>
+              <div style="font-size:11px;color:#666;font-weight:600;">${u.email || ""}</div>
+            </div>
+          </div>
+          <div style="background:#000;color:#fff;padding:6px 14px;border-radius:20px;font-weight:900;font-size:14px;flex-shrink:0;">
+            🔥 ${u.streak || 0}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderUserTable(users) {
+      const sorted = [...users].sort((a,b) => {
+        const ta = a.lastUpdated?.seconds || 0;
+        const tb = b.lastUpdated?.seconds || 0;
+        return tb - ta;
+      });
+
+      const tbody = document.getElementById("user-tbody");
+      tbody.innerHTML = sorted.map((u, i) => `
+        <tr style="background:${i%2===0?'#fafafa':'#fff'}">
+          <td style="padding:12px 14px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              ${avatar(u, 32)}
+              <div>
+                <div style="font-weight:800;font-size:14px;">${u.name || "—"}</div>
+                <div style="font-size:11px;color:#888;">${u.id.substring(0,10)}...</div>
+              </div>
+            </div>
+          </td>
+          <td style="padding:12px 14px;font-size:13px;color:#444;">${u.email || "—"}</td>
+          <td style="padding:12px 14px;">
+            <span style="background:#000;color:#fff;padding:4px 12px;border-radius:20px;font-weight:900;font-size:13px;">🔥 ${u.streak || 0}</span>
+          </td>
+          <td style="padding:12px 14px;font-size:13px;color:#666;">${ts(u.first_login_timestamp)}</td>
+          <td style="padding:12px 14px;font-size:13px;color:#666;">${ts(u.lastUpdated)}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("user-count-label").textContent = `${users.length} total users`;
+    }
+  </script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Outfit', sans-serif; background: #F4F5F8; color: #1E1E2C; min-height: 100vh; }
+
+    /* ── Auth Screen ── */
+    #auth-screen {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      height: 100vh; background: #B197FC; text-align: center;
+    }
+    .auth-card {
+      background: #fff; padding: 40px; border-radius: 24px; border: 3px solid #000;
+      box-shadow: 8px 8px 0 #000; max-width: 400px; width: 90%;
+    }
+    .auth-title { font-size: 32px; font-weight: 900; margin-bottom: 8px; }
+    .auth-subtitle { font-size: 16px; font-weight: 600; color: #666; margin-bottom: 32px; }
+    .google-btn {
+      display: flex; align-items: center; justify-content: center; gap: 12px;
+      width: 100%; padding: 16px; background: #fff; border: 2.5px solid #000;
+      border-radius: 16px; font-family: 'Outfit', sans-serif; font-size: 18px; font-weight: 800;
+      cursor: pointer; box-shadow: 4px 4px 0 #000; transition: transform 0.1s, box-shadow 0.1s;
+    }
+    .google-btn:active { transform: translate(2px, 2px); box-shadow: 2px 2px 0 #000; }
+    
+    /* ── Topbar ── */
+    .topbar {
+      background: #fff; border-bottom: 2.5px solid #000; padding: 0 32px; height: 64px;
+      display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 100;
+    }
+    .topbar-logo { display: flex; align-items: center; gap: 10px; }
+    .logo-badge {
+      width: 38px; height: 38px; background: #7A8DFF; border-radius: 10px;
+      border: 2px solid #000; display: flex; align-items: center; justify-content: center; font-size: 18px;
+    }
+    .logo-text { font-weight: 900; font-size: 20px; }
+    .logo-sub { font-weight: 600; font-size: 12px; color: #888; margin-left: 4px; }
+    .topbar-actions { display: flex; align-items: center; gap: 16px; }
+    
+    .btn {
+      padding: 8px 20px; background: #FFF3B0; border: 2px solid #000; border-radius: 12px;
+      box-shadow: 3px 3px 0 #000; cursor: pointer; font-family: 'Outfit', sans-serif;
+      font-weight: 800; font-size: 14px; transition: transform .1s, box-shadow .1s; display: flex; align-items: center; gap: 8px;
+    }
+    .btn:active { transform: translate(2px,2px); box-shadow: 1px 1px 0 #000; }
+    .btn-outline { background: #fff; }
+
+    #admin-avatar { width: 36px; height: 36px; border-radius: 50%; border: 2px solid #000; object-fit: cover; }
+
+    /* ── Layout ── */
+    .container { max-width: 1280px; margin: 0 auto; padding: 32px 24px 64px; }
+    .section-title { font-size: 22px; font-weight: 900; margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+    .section-title-icon { width: 34px; height: 34px; background: #fff; border: 2px solid #000; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 16px; }
+
+    /* ── Stat cards ── */
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 40px; }
+    .stat-card { background: #fff; border: 2px solid #000; border-radius: 20px; padding: 22px 20px; box-shadow: 4px 4px 0 #000; }
+    .stat-card-label { font-size: 12px; font-weight: 700; color: #888; text-transform: uppercase; letter-spacing: .8px; margin-bottom: 8px; }
+    .stat-card-value { font-size: 42px; font-weight: 900; line-height: 1; }
+    .stat-card-sub { font-size: 12px; font-weight: 600; color: #888; margin-top: 4px; }
+
+    /* ── Two-col ── */
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 40px; }
+    @media(max-width: 768px) { .two-col { grid-template-columns: 1fr; } }
+
+    /* ── Card wrapper ── */
+    .card { background: #fff; border: 2px solid #000; border-radius: 20px; box-shadow: 4px 4px 0 #000; overflow: hidden; }
+    .card-header { padding: 16px 20px; border-bottom: 2px solid #000; font-weight: 900; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+
+    /* ── Table ── */
+    .table-wrapper { background: #fff; border: 2px solid #000; border-radius: 20px; box-shadow: 4px 4px 0 #000; overflow: hidden; }
+    .table-header { padding: 18px 20px; border-bottom: 2px solid #000; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+    .table-title { font-weight: 900; font-size: 16px; }
+    .search-input { border: 2px solid #000; border-radius: 10px; padding: 8px 14px; font-family: 'Outfit', sans-serif; font-size: 13px; font-weight: 600; background: #F4F5F8; outline: none; min-width: 200px; }
+    .search-input:focus { background: #fff; }
+    table { width: 100%; border-collapse: collapse; }
+    thead tr { background: #F4F5F8; border-bottom: 2px solid #000; }
+    thead th { padding: 12px 14px; text-align: left; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .6px; }
+    tbody tr:hover { background: #f9f9f9; }
+    tbody td { border-bottom: 1px solid #eee; }
+
+    /* ── Loading & Error ── */
+    #loading { display: flex; align-items: center; justify-content: center; padding: 80px; flex-direction: column; gap: 16px; }
+    .spinner { width: 44px; height: 44px; border: 4px solid #000; border-top-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #error-banner { display: none; background: #FFD6E4; border: 2px solid #000; border-radius: 12px; padding: 14px 20px; margin-bottom: 24px; font-weight: 700; font-size: 14px; }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
 
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
-  <script src="flutter_bootstrap.js" async></script>
+  <!-- AUTH SCREEN -->
+  <div id="auth-screen">
+    <div class="auth-card">
+      <div style="font-size: 48px; margin-bottom: 16px;">⏱</div>
+      <div class="auth-title">Toki Admin</div>
+      <div class="auth-subtitle">Login to access user statistics</div>
+      <button class="google-btn" id="login-btn">
+        <svg width="24" height="24" viewBox="0 0 48 48">
+          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+        </svg>
+        Sign in with Google
+      </button>
+    </div>
+  </div>
+
+  <!-- DASHBOARD SCREEN -->
+  <div id="dashboard-screen" style="display: none;">
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="topbar-logo">
+        <div class="logo-badge">⏱</div>
+        <span class="logo-text">Toki</span>
+        <span class="logo-sub">Admin Dashboard</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn" id="refresh-btn">↻ Refresh</button>
+        <button class="btn btn-outline" id="logout-btn">Log Out</button>
+        <img id="admin-avatar" src="" alt="Admin">
+      </div>
+    </header>
+
+    <div class="container">
+      <!-- Error -->
+      <div id="error-banner"></div>
+
+      <!-- Loading -->
+      <div id="loading">
+        <div class="spinner"></div>
+        <div style="font-weight:700;font-size:15px;">Loading live data from Firebase…</div>
+      </div>
+
+      <!-- Stats -->
+      <div class="section-title">
+        <div class="section-title-icon">📊</div>
+        Overview
+      </div>
+      <div class="stats-grid">
+        <div class="stat-card" style="background:#C8E8FF;">
+          <div class="stat-card-label">Total Users</div>
+          <div class="stat-card-value" id="stat-total">—</div>
+          <div class="stat-card-sub">Registered on Toki</div>
+        </div>
+        <div class="stat-card" style="background:#D4F5E5;">
+          <div class="stat-card-label">Active Streakers</div>
+          <div class="stat-card-value" id="stat-active">—</div>
+          <div class="stat-card-sub">Streak &gt; 0 days</div>
+        </div>
+        <div class="stat-card" style="background:#FFF3B0;">
+          <div class="stat-card-label">Top Streak</div>
+          <div class="stat-card-value" id="stat-max-streak">—</div>
+          <div class="stat-card-sub">Highest active streak</div>
+        </div>
+        <div class="stat-card" style="background:#FFE0CC;">
+          <div class="stat-card-label">Avg Streak</div>
+          <div class="stat-card-value" id="stat-avg-streak">—</div>
+          <div class="stat-card-sub">Days per user</div>
+        </div>
+      </div>
+
+      <!-- Charts + Leaderboard -->
+      <div class="two-col">
+        <!-- Streak distribution -->
+        <div>
+          <div class="section-title">
+            <div class="section-title-icon">📈</div>
+            Streak Distribution
+          </div>
+          <div class="card">
+            <div class="card-header">
+              Users by streak length
+            </div>
+            <div id="streak-chart" style="padding:20px;"></div>
+          </div>
+        </div>
+
+        <!-- Leaderboard -->
+        <div>
+          <div class="section-title">
+            <div class="section-title-icon">🏆</div>
+            Top 10 Leaderboard
+          </div>
+          <div class="card">
+            <div class="card-header">
+              Ranked by current streak
+              <span style="font-size:12px;font-weight:600;color:#888;">Daily</span>
+            </div>
+            <div id="leaderboard-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- User table -->
+      <div class="section-title">
+        <div class="section-title-icon">👥</div>
+        All Users
+        <span id="user-count-label" style="font-size:13px;font-weight:600;color:#888;margin-left:8px;"></span>
+      </div>
+      <div class="table-wrapper">
+        <div class="table-header">
+          <div class="table-title">User Registry</div>
+          <input class="search-input" id="search-input" placeholder="🔍 Search by name or email…" />
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Email</th>
+                <th>Streak</th>
+                <th>First Login</th>
+                <th>Last Login</th>
+              </tr>
+            </thead>
+            <tbody id="user-tbody">
+              <tr><td colspan="5" style="padding:40px;text-align:center;color:#888;font-weight:600;">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
 </body>
 </html>
